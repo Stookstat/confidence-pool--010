@@ -1,0 +1,337 @@
+{
+  "protocol": {
+    "name": "BattleChain Confidence Pools",
+    "type": "EVM ERC20 staking, confidence signaling, and outcome-settlement protocol",
+    "chain": "BattleChain, EVM-compatible L2",
+    "solidity": "0.8.26, via-IR, optimizer 200 runs",
+    "contest_dates": {
+      "starts": "2026-07-09",
+      "ends": "2026-07-16"
+    },
+    "in_scope": [
+      "src/ConfidencePool.sol",
+      "src/ConfidencePoolFactory.sol"
+    ],
+    "out_of_scope_dependencies": [
+      "BattleChain IAgreement",
+      "BattleChain IAttackRegistry",
+      "BattleChain IBattleChainSafeHarborRegistry",
+      "OpenZeppelin contracts",
+      "tests, mocks, scripts, and deployment configuration"
+    ],
+    "architecture": [
+      "ConfidencePoolFactory is UUPS-upgradeable behind ERC1967Proxy",
+      "the factory deploys non-upgradeable deterministic ConfidencePool clones",
+      "one agreement may have multiple independently scoped pools",
+      "each pool holds all staker principal and contributed bonus ERC20 assets",
+      "the factory allowlists stake tokens at pool creation time",
+      "each pool stores its own BattleChain-only account scope",
+      "registry and attack-registry state are read live and are not cached",
+      "resolution is SURVIVED, EXPIRED, or CORRUPTED",
+      "SURVIVED and EXPIRED distribute principal plus k=2 time-weighted bonus",
+      "CORRUPTED routes value to a named good-faith attacker or recovery address"
+    ]
+  },
+  "live_dependency_context": {
+    "network": "BattleChain testnet",
+    "chain_id": 627,
+    "rpc_url": "https://testnet.battlechain.com",
+    "pin_block": 16000,
+    "safe_harbor_registry": "0x0a652e265336a0296816aC4D8400880e3E537C24",
+    "attack_registry": "0xdD029a6374095EEb4c47a2364Ce1D0f47f007350",
+    "agreement_factory": "0x2Bee2970f10FDc2aeA28662BB6F6A501278Ebd46",
+    "demo_agreement": "0xE550894617Ac4C1bbc019C2AA5D47495a0F07716",
+    "demo_agreement_owner": "0x3EfcFc441c1e70A141850D4da0d5C7314952Fc3d",
+    "demo_agreement_in_scope_account": "0xeEFCFBeFCE9a8fbB20694483DA9E6fBbcD5084A7",
+    "limitations": [
+      "these are dependency addresses used by the repository fork tests",
+      "no deployed ConfidencePool or ConfidencePoolFactory address is supplied",
+      "do not invent pool balances, parameters, actors, or deployment state",
+      "dependency behavior may verify assumptions but dependency-only bugs are out of scope"
+    ]
+  },
+  "actors_and_trust": {
+    "unprivileged_actors": [
+      "staker",
+      "bonus contributor",
+      "permissionless risk-window keeper",
+      "permissionless expiry resolver",
+      "permissionless sweep caller",
+      "named good-faith whitehat attacker",
+      "arbitrary ERC20 donor"
+    ],
+    "conditionally_privileged": [
+      "pool sponsor and agreement owner controls pool creation, recoveryAddress, pre-stake expiry, pre-lock scope, and pool pause",
+      "moderator flags SURVIVED or CORRUPTED and identifies a good-faith attacker",
+      "factory owner controls registry, implementation, moderator, stake-token allowlist, pause, and UUPS upgrades"
+    ],
+    "trusted_assumptions": [
+      "factory owner and moderator are trusted protocol DAO roles",
+      "SafeHarborRegistry and its AttackRegistry pointer are trusted singleton infrastructure",
+      "stake tokens are standard ERC20s selected through the owner allowlist",
+      "stakers verify public pool parameters before depositing"
+    ],
+    "do_not_rely_on": [
+      "factory owner, pool sponsor, moderator, or registry deliberately acting maliciously by itself",
+      "private-key compromise or governance capture",
+      "a vulnerability whose root cause exists only in an out-of-scope dependency",
+      "unsupported fee-on-transfer or rebasing behavior without a distinct scoped implementation flaw",
+      "invented deployment addresses, balances, or impossible registry transitions",
+      "victim mistakes, style, documentation, gas optimization, or best-practice concerns alone"
+    ]
+  },
+  "registry_states": {
+    "pre_attack_states": [
+      "NOT_DEPLOYED",
+      "NEW_DEPLOYMENT",
+      "ATTACK_REQUESTED"
+    ],
+    "active_risk_states": [
+      "UNDER_ATTACK",
+      "PROMOTION_REQUESTED"
+    ],
+    "terminal_states": [
+      "PRODUCTION",
+      "CORRUPTED"
+    ],
+    "rules": [
+      "UNDER_ATTACK and PROMOTION_REQUESTED mean legally attackable, not an ongoing breach",
+      "riskWindowStart seals on first observation of UNDER_ATTACK or PROMOTION_REQUESTED",
+      "riskWindowEnd seals on first observation of PRODUCTION or CORRUPTED",
+      "scope locks on first observation beyond NOT_DEPLOYED or NEW_DEPLOYMENT",
+      "withdraw is allowed only before riskWindowStart and in a permitted pre-attack state",
+      "PROMOTION_REQUESTED, PRODUCTION, and CORRUPTED reject new stake and bonus deposits",
+      "UNDER_ATTACK deposits are intentionally allowed",
+      "only CORRUPTED proves an agreement-level breach"
+    ]
+  },
+  "constants_and_economic_rules": {
+    "minimum_expiry_lead": "30 days",
+    "corrupted_claim_window": "180 days",
+    "moderator_corrupted_grace": "180 days",
+    "minimum_stake": "nonzero pool-specific value",
+    "expiry_storage": "uint32, validated against type(uint32).max during pool initialization",
+    "bonus_formula": "sum(amount * (T - effectiveEntryTime)^2) per deposit",
+    "effective_entry_time": "max(deposit timestamp, riskWindowStart)",
+    "survived_T": "first-observed riskWindowEnd",
+    "expired_T": "pool expiry",
+    "zero_score_fallback": "amount-weighted bonus split when risk was observed but global score is zero",
+    "no_observed_risk": "zero staker bonus; excess bonus can be swept to recoveryAddress",
+    "good_faith_corrupted_bounty": "snapshotTotalStaked plus snapshotTotalBonus",
+    "bad_faith_corrupted_destination": "recoveryAddress",
+    "token_support": "standard ERC20 only; fee-on-transfer and rebasing tokens unsupported"
+  },
+  "core_invariants": {
+    "solvency": [
+      "pool ERC20 balance covers all remaining principal, bonus, bounty, and corrupted-path liabilities",
+      "aggregate payouts and sweeps never exceed the pool balance or the applicable snapshots",
+      "a claim, withdrawal, bounty, or sweep cannot consume value reserved for another entitled party",
+      "post-resolution donations do not corrupt snapshotted entitlement accounting"
+    ],
+    "stake_and_score_accounting": [
+      "totalEligibleStake equals the sum of all eligibleStake balances",
+      "sumStakeTime and sumStakeTimeSq equal the sum of active users' clamped accumulators",
+      "withdrawing removes the user's full principal and score contribution exactly once",
+      "received token balance delta, not requested amount, is credited",
+      "equivalent deposits cannot gain bonus merely by splitting across addresses or transactions",
+      "all user bonus shares together remain bounded by snapshotTotalBonus"
+    ],
+    "lifecycle": [
+      "expiry locks permanently on the first successful stake and never reopens after withdrawal",
+      "scope becomes permanently immutable at its documented registry-state boundary",
+      "riskWindowStart and riskWindowEnd are one-way observations",
+      "withdrawals cannot reopen after active risk even if upstream state rewinds",
+      "no stake or bonus contribution succeeds at or after expiry",
+      "resolved outcomes cannot return to UNRESOLVED"
+    ],
+    "resolution_and_finality": [
+      "only permitted live registry states support SURVIVED or CORRUPTED moderator outcomes",
+      "claimExpired deterministically chooses its branch from live state, observed risk, expiry, and grace",
+      "claimsStarted prevents outcome changes after economically meaningful value movement",
+      "re-flagging before claims cannot duplicate snapshots, reserves, bounty entitlement, or claim windows",
+      "SURVIVED, EXPIRED, good-faith CORRUPTED, and bad-faith CORRUPTED accounting cannot overlap",
+      "claim order cannot change total rightful entitlement"
+    ],
+    "factory_and_clones": [
+      "only the agreement owner can create a pool for that agreement",
+      "only allowlisted tokens can be selected at pool creation",
+      "each clone initializes exactly once with the intended immutable dependencies and owner",
+      "deterministic salts remain collision-free across multiple pools for one agreement",
+      "factory bookkeeping matches every successfully created clone",
+      "only the factory owner can mutate configuration, pause, or authorize upgrades"
+    ]
+  },
+  "accepted_design_behaviors": [
+    "resolving EXPIRED while the registry remains in an active-risk state is intended",
+    "deposits during UNDER_ATTACK are intended and late-entry bonus is time-weighted",
+    "the moderator correction window ends on the first value-moving claim",
+    "no observed risk causes stakers to receive zero bonus",
+    "the documented no-risk-window CORRUPTED claimExpired race is accepted",
+    "the 180-day auto-CORRUPTED backstop is scope-blind and staker-pessimistic by design",
+    "risk timestamps use first observation because the registry exposes no transition timestamp",
+    "globalScore equal to zero falls back to an amount-weighted bonus split",
+    "the pool-local scope is a commitment but does not programmatically gate moderator judgement",
+    "pre-risk withdrawal forfeits bonus and withdrawal permanently closes once risk is observed",
+    "the registry singleton and moderator are trusted",
+    "the good-faith attacker bounty is the entire snapshotted pool",
+    "auto-resolution branch selection is fixed by live registry state",
+    "claim and sweep functions may be repeatable to recover later donations",
+    "pause intentionally affects inflows but not withdrawals, resolution, claims, or sweeps"
+  ],
+  "high_value_attack_flows": [
+    {
+      "name": "multi_staker_bonus_conservation",
+      "sequence": [
+        "multiple users stake before and during the observed risk window",
+        "users top up or split economically equivalent deposits",
+        "registry reaches PRODUCTION or pool expires",
+        "claim in every ordering",
+        "assert principal conservation, bonus bound, and order independence"
+      ]
+    },
+    {
+      "name": "withdraw_score_cleanup",
+      "sequence": [
+        "multiple users stake before active risk",
+        "one user withdraws after one or more top-ups",
+        "active risk starts and outcome resolves SURVIVED or EXPIRED",
+        "assert withdrawn weight cannot dilute or steal remaining users' bonus"
+      ]
+    },
+    {
+      "name": "risk_observation_boundaries",
+      "sequence": [
+        "stake around transitions into UNDER_ATTACK or PROMOTION_REQUESTED",
+        "permute pokeRiskWindow, stake, contributeBonus, withdraw, and timestamp warps",
+        "transition to PRODUCTION or CORRUPTED",
+        "assert one-way timestamps, scope lock, deposit gate, and withdrawal gate"
+      ]
+    },
+    {
+      "name": "outcome_reflag_finality",
+      "sequence": [
+        "moderator flags a terminal outcome",
+        "re-flag outcome and attacker before any claim",
+        "perform each possible claim or sweep",
+        "attempt another re-flag",
+        "assert snapshots and liabilities are consistent and finality cannot be bypassed"
+      ]
+    },
+    {
+      "name": "good_faith_bounty_deadline",
+      "sequence": [
+        "resolve CORRUPTED in good faith with a named attacker",
+        "re-flag before claims and add ERC20 donations",
+        "claim before, at, and after corruptedClaimDeadline",
+        "invoke corrupted sweeps in different orders",
+        "assert deadline cannot renew and bounty cannot be duplicated or stolen"
+      ]
+    },
+    {
+      "name": "expired_branch_matrix",
+      "sequence": [
+        "create stake and bonus liabilities",
+        "warp to expiry and expiry plus moderator grace",
+        "fuzz every registry state with and without observed risk",
+        "call claimExpired from arbitrary actors",
+        "assert the exact intended outcome and beneficiary accounting"
+      ]
+    },
+    {
+      "name": "sweep_reserve_conservation",
+      "sequence": [
+        "resolve with multiple entitled stakers",
+        "claim only a subset and donate additional tokens",
+        "repeat sweepUnclaimedBonus or corrupted-path sweeps",
+        "let remaining users claim",
+        "assert no entitled principal or bonus was swept"
+      ]
+    },
+    {
+      "name": "clone_creation_and_initialization",
+      "sequence": [
+        "create several pools for the same agreement with different scope and token parameters",
+        "predict deterministic addresses and fuzz failed initialization paths",
+        "attempt unauthorized creation, reinitialization, and salt collision",
+        "assert owner, dependencies, scope, bookkeeping, and balances are isolated"
+      ]
+    },
+    {
+      "name": "token_balance_delta_and_reentry",
+      "sequence": [
+        "exercise stake and bonus contribution with standard and adversarial token mocks",
+        "attempt callback reentry and abnormal balance deltas",
+        "resolve, withdraw, claim, and sweep",
+        "separate explicitly unsupported token behavior from exploitable scoped accounting defects"
+      ]
+    }
+  ],
+  "recommended_fuzz_axes": {
+    "amounts": [
+      "0",
+      "1",
+      "minStake - 1",
+      "minStake",
+      "minStake + 1",
+      "large values below multiplication overflow bounds",
+      "one wei of rounding dust",
+      "balance exactly equal to and one below each remaining liability"
+    ],
+    "time": [
+      "expiry - 1",
+      "expiry",
+      "expiry + 1",
+      "riskWindowStart - 1, equal, and +1",
+      "riskWindowEnd - 1, equal, and +1",
+      "expiry + 180 days - 1, equal, and +1",
+      "corruptedClaimDeadline - 1, equal, and +1",
+      "timestamps near type(uint32).max"
+    ],
+    "registry_state": [
+      "NOT_DEPLOYED",
+      "NEW_DEPLOYMENT",
+      "ATTACK_REQUESTED",
+      "UNDER_ATTACK",
+      "PROMOTION_REQUESTED",
+      "PRODUCTION",
+      "CORRUPTED",
+      "state rewind after risk observation",
+      "direct transition to terminal state without observed active risk"
+    ],
+    "actors_and_order": [
+      "one and many stakers",
+      "same total stake split across users or deposits",
+      "claims in all permutations",
+      "moderator re-flags before and after every value-moving path",
+      "arbitrary caller pokes, resolves, donates, and sweeps",
+      "pool owner differs from factory owner and moderator"
+    ],
+    "token_behavior": [
+      "standard ERC20",
+      "false return or revert",
+      "fee on transfer",
+      "fee on sender",
+      "positive or negative rebase",
+      "token callback reentry",
+      "post-allowlist token implementation change"
+    ]
+  },
+  "reporting_requirements": {
+    "valid_finding_requires": [
+      "root cause in one of the two in-scope contracts",
+      "exact reachable function and code path",
+      "realistic attacker-controlled call, timing, or ordering",
+      "existing guards and DESIGN.md treatment explicitly reviewed",
+      "concrete contest-scoped impact",
+      "Foundry unit, fuzz, invariant, or fork proof with decisive assertions"
+    ],
+    "reject_if": [
+      "the behavior is explicitly accepted in docs/DESIGN.md without a distinct implementation defect",
+      "trusted-role malice or dependency failure is the only root cause",
+      "the issue requires an unsupported token and proves no bypass of scoped defenses",
+      "the result is only a reverted attacker transaction, theoretical discrepancy, gas cost, or informational concern",
+      "the claim assumes a deployed Confidence Pool or live balance not supplied by the project",
+      "the recommendation would contradict an explicit protocol guarantee without resolving the trade-off"
+    ]
+  }
+}
